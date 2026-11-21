@@ -35,11 +35,20 @@ for last; do :; done
         fake_libs_gen = os.path.join(tmpdir, "fake-libs-gen.sh")
         write_executable(fake_libs_gen, """#!/bin/sh
 set -e
-out_dir="$2"
+# Last argument is the output directory.
+for last; do :; done
+out_dir="$last"
 mkdir -p "$out_dir"
-cat > "$out_dir/Makefile" <<'EOF'
-all:
-\t@touch libdemo_stub.a libdemo_stub_weak.a
+cat > "$out_dir/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.16)
+project(demo_stubs NONE)
+set(out_dir "${CMAKE_CURRENT_BINARY_DIR}")
+if(DEFINED VITA_STUBS_OUTPUT_DIRECTORY)
+  set(out_dir "${VITA_STUBS_OUTPUT_DIRECTORY}")
+endif()
+add_custom_target(demo_stubs ALL
+  COMMAND "${CMAKE_COMMAND}" -E touch "${out_dir}/libdemo_stub.a" "${out_dir}/libdemo_stub_weak.a"
+)
 EOF
 """)
 
@@ -61,9 +70,9 @@ EOF
         with open(build_make) as f:
             content = f.read()
 
-        assert re.search(r'^\t\$\(MAKE\) -C \S+/stubs_demo$', content, re.MULTILINE), \
-            f"Expected '$(MAKE) -C .../stubs_demo' in {build_make}, got:\n{content}"
-        assert not re.search(r'^\tmake -C \S+/stubs_demo$', content, re.MULTILINE), \
+        assert re.search(r'^\t\$\(MAKE\) -C \S+/stubs_demo-build$', content, re.MULTILINE), \
+            f"Expected '$(MAKE) -C .../stubs_demo-build' in {build_make}, got:\n{content}"
+        assert not re.search(r'^\tmake -C \S+/stubs_demo', content, re.MULTILINE), \
             f"Did not expect bare 'make -C' in {build_make}"
 
         if shutil.which("make"):
@@ -102,8 +111,8 @@ EOF
 
             assert "$(MAKE)" not in ninja_content, \
                 "Ninja build file must not contain literal '$(MAKE)'"
-            assert re.search(r'make -C \S+/stubs_demo', ninja_content), \
-                "Expected 'make -C .../stubs_demo' in build.ninja"
+            assert re.search(r'--build \S+/stubs_demo-build', ninja_content), \
+                "Expected '--build .../stubs_demo-build' in build.ninja"
 
     print("test_cmake_stubs_jobserver: ALL TESTS PASSED")
 
