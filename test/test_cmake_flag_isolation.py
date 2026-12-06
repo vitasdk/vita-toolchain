@@ -125,8 +125,8 @@ def main():
         second_libs = find_command(second_stubs, contains=["--libs-base"])
         assert first_export[1:3] == ["user", "--export-base"], first_export
         assert second_export[1:3] == ["kernel", "--export-base"], second_export
-        assert first_libs[1] == "--libs-base", first_libs
-        assert second_libs[1] == "--libs-base", second_libs
+        assert first_libs[1:3] == ["-c", "--libs-base"], first_libs
+        assert second_libs[1:3] == ["-c", "--libs-base"], second_libs
 
         first_vpk_make = read_build_make(build_dir, "first.vpk-vpk", "first.vpk")
         second_vpk_make = read_build_make(build_dir, "second.vpk-vpk", "second.vpk")
