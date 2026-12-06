@@ -16,10 +16,14 @@ BASE_FLAGS = {
 }
 
 
-def read_build_make(build_dir, target):
-    path = build_dir / "CMakeFiles" / f"{target}.dir" / "build.make"
-    assert path.is_file(), f"Missing generated build file: {path}"
-    return path.read_text()
+def read_build_make(build_dir, *targets):
+    checked = []
+    for target in targets:
+        path = build_dir / "CMakeFiles" / f"{target}.dir" / "build.make"
+        if path.is_file():
+            return path.read_text()
+        checked.append(str(path))
+    raise AssertionError(f"Missing generated build file: {', '.join(checked)}")
 
 
 def echo_commands(content):
@@ -97,11 +101,11 @@ def main():
         assert command_flags(second_elf, 2) == ["--elf-base"], second_elf
 
         first_self = find_command(
-            echo_commands(read_build_make(build_dir, "first.self-self")),
+            echo_commands(read_build_make(build_dir, "first.self-self", "first.self")),
             endswith="first.self.out",
         )
         second_self = find_command(
-            echo_commands(read_build_make(build_dir, "second.self-self")),
+            echo_commands(read_build_make(build_dir, "second.self-self", "second.self")),
             endswith="second.self.out",
         )
         assert command_flags(first_self, 2) == [
@@ -124,8 +128,8 @@ def main():
         assert first_libs[1] == "--libs-base", first_libs
         assert second_libs[1] == "--libs-base", second_libs
 
-        first_vpk_make = read_build_make(build_dir, "first.vpk-vpk")
-        second_vpk_make = read_build_make(build_dir, "second.vpk-vpk")
+        first_vpk_make = read_build_make(build_dir, "first.vpk-vpk", "first.vpk")
+        second_vpk_make = read_build_make(build_dir, "second.vpk-vpk", "second.vpk")
         first_vpk_commands = echo_commands(first_vpk_make)
         second_vpk_commands = echo_commands(second_vpk_make)
 
