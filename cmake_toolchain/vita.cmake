@@ -317,10 +317,16 @@ macro(vita_create_stubs target-dir source config)
   set(stub_lib lib${target-lib}_stub.a)
   set(stub_weak_lib lib${target-lib}_stub_weak.a)
 
+  if(CMAKE_GENERATOR MATCHES "(Unix|MSYS|MinGW) Makefiles$")
+    set(_vita_stubs_make_cmd "$(MAKE)")
+  else()
+    set(_vita_stubs_make_cmd make)
+  endif()
+
   add_custom_target(${target-dir}
     ALL
     COMMAND ${VITA_LIBS_GEN} ${_libs_gen_flags} ${target_yml} ${CMAKE_CURRENT_BINARY_DIR}/${target-dir}
-    COMMAND make -C ${CMAKE_CURRENT_BINARY_DIR}/${target-dir}
+    COMMAND ${_vita_stubs_make_cmd} -C ${CMAKE_CURRENT_BINARY_DIR}/${target-dir}
     COMMAND ${CMAKE_COMMAND} -E copy
       "${CMAKE_CURRENT_BINARY_DIR}/${target-dir}/${stub_lib}"
       "${CMAKE_CURRENT_BINARY_DIR}/${stub_lib}"
