@@ -36,6 +36,10 @@ add_test(NAME test_cmake_stubs_jobserver
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cmake_stubs_jobserver.py ${CMAKE_SOURCE_DIR}/cmake_toolchain/vita.cmake
 )
 
+add_test(NAME test_cmake_flag_isolation
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cmake_flag_isolation.py ${CMAKE_SOURCE_DIR}/cmake_toolchain/vita.cmake
+)
+
 add_test(NAME test_pkg_config_unix
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_pkg_config_unix.py ${CMAKE_SOURCE_DIR}/pkgconfig/arm-vita-eabi-pkg-config
 )
