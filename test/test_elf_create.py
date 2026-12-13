@@ -193,6 +193,26 @@ def run_convert(elf_create, elf_bytes, tmpdir, name, extra_args=()):
     res = subprocess.run([elf_create, *extra_args, elf_path, velf_path], capture_output=True, text=True)
     return res, velf_path
 
+def patch_segment0_gap(elf_path, gap):
+    """Patch segment 0 p_memsz so segment 1 starts `gap` bytes past segment 0."""
+    with open(elf_path, 'rb') as f:
+        data = bytearray(f.read())
+    ehdr = parse_ehdr(data)
+    load_phdrs = []
+    for i in range(ehdr['e_phnum']):
+        off = ehdr['e_phoff'] + i * ehdr['e_phentsize']
+        ph = struct.unpack_from('<8I', data, off)
+        if ph[0] == PT_LOAD:
+            load_phdrs.append((off, ph))
+    assert len(load_phdrs) >= 2, "fixture needs at least two PT_LOAD segments"
+    seg0_off, seg0 = load_phdrs[0]
+    _, seg1 = load_phdrs[1]
+    new_memsz = (seg1[2] - seg0[2]) - gap
+    assert new_memsz >= seg0[5], f"cannot shrink seg0 p_memsz below original 0x{seg0[5]:x}"
+    struct.pack_into('<8I', data, seg0_off,
+                     seg0[0], seg0[1], seg0[2], seg0[3], seg0[4], new_memsz, seg0[6], seg0[7])
+    return bytes(data)
+
 def make_segment_end_reloc_fixture(source_path, output_path):
     """Patch sample.elf so one ABS32 relocation targets a symbol at PT_LOAD end."""
     with open(source_path, 'rb') as f:
@@ -607,6 +627,24 @@ def main():
             current_bytes = f.read()
         assert current_bytes == golden_bytes, \
             "Regression: converting a non-TLS ELF no longer produces byte-identical output to 156f66b"
+
+        # Test 14: Regression (#150) — insufficient gap between PT_LOAD segments
+        # for SCE metadata must exit cleanly with a diagnostic instead of segfaulting.
+        for gap in (0, 16):
+            overlap_elf = patch_segment0_gap(sample_elf, gap)
+            res_overlap, velf_overlap = run_convert(
+                elf_create, overlap_elf, tmpdir, f"sample_overlap_{gap}"
+            )
+            assert res_overlap.returncode > 0, (
+                f"Expected clean non-zero exit (not signal {res_overlap.returncode}) "
+                f"for gap={gap}, stderr={res_overlap.stderr!r}"
+            )
+            assert "Cannot allocate" in res_overlap.stderr, res_overlap.stderr
+            assert "overlaps" in res_overlap.stderr, res_overlap.stderr
+            assert "-Wl,--defsym=__sce_headroom=0x" in res_overlap.stderr, res_overlap.stderr
+            assert not os.path.exists(velf_overlap), (
+                f"Unexpected output file written on overlap error: {velf_overlap}"
+            )
 
     print("test_elf_create: ALL TESTS PASSED")
 

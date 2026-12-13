@@ -646,7 +646,7 @@ void *sce_elf_module_info_encode(
 		const sce_module_info_t *module_info, const vita_elf_t *ve, const sce_section_sizes_t *sizes,
 		vita_elf_rela_table_t *rtable, sce_module_params_t *params)
 {
-	void *data;
+	void *data = NULL;
 	sce_section_sizes_t cur_sizes = {0};
 	sce_section_sizes_t section_addrs = {0};
 	int total_size = 0;
@@ -683,13 +683,23 @@ void *sce_elf_module_info_encode(
 	start_offset = ve->segments[segndx].memsz;
 	start_offset = (start_offset + (sce_module_info_alignment_value - 1)) & ~(sce_module_info_alignment_value - 1);
 
-	for (i = 0; i < ve->num_segments; i++) {
-		if (i == segndx)
-			continue;
-		if (ve->segments[i].vaddr >= segment_base + start_offset
-				&& ve->segments[i].vaddr < segment_base + start_offset + total_size)
-			FAILX("Cannot allocate %d bytes for SCE data at end of segment %d; segment %d overlaps",
-					total_size, segndx, i);
+	{
+		uint64_t orig_end = (uint64_t)segment_base + ve->segments[segndx].memsz;
+		uint64_t new_end = (uint64_t)segment_base + start_offset + total_size;
+		for (i = 0; i < ve->num_segments; i++) {
+			if (i == segndx)
+				continue;
+			uint64_t other_start = ve->segments[i].vaddr;
+			uint64_t other_end = other_start + ve->segments[i].memsz;
+			if (other_start < new_end &&
+					(other_end > orig_end || (other_end == other_start && other_start >= orig_end))) {
+				uint32_t needed = (uint32_t)(new_end - orig_end);
+				uint32_t suggested = (needed + 0xFFFFu) & ~0xFFFFu;
+				FAILX("Cannot allocate %d bytes for SCE data at end of segment %d; segment %d overlaps "
+				      "(try linking with -Wl,--defsym=__sce_headroom=0x%x)",
+				      total_size, segndx, i, suggested);
+			}
+		}
 	}
 
 	data = calloc(1, total_size);
