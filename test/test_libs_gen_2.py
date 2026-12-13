@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 YAML_WITH_FIRMWARE = """
 version: 2
@@ -120,6 +121,51 @@ def main():
                 assert clean.returncode == 0, clean.stderr
                 assert not os.path.exists(os.path.join(out_dir, "libSceLibKernel_stub.a"))
                 assert not os.path.exists(os.path.join(out_dir, "clean-objs"))
+
+            for label, extra in (("default", []), ("make381", ["MAKE_VERSION=3.81"])):
+                inc_dir = os.path.join(tmpdir, f"build_inc_{label}")
+                os.makedirs(inc_dir, exist_ok=True)
+                gen_inc = subprocess.run([libs_gen, f"-yml={yml1_path}", f"-output={inc_dir}"], capture_output=True, text=True)
+                assert gen_inc.returncode == 0, gen_inc.stderr
+
+                old_obj = "SceLibKernel_SceLibKernel_sceKernelGetThreadId.o"
+                new_obj = "SceLibKernel_SceLibKernel_SceKernelStackGuard.o"
+                arc_name = "libSceLibKernel_stub.a"
+                t0 = time.time() - 60
+
+                for fname in os.listdir(inc_dir):
+                    if fname.endswith(".S"):
+                        os.utime(os.path.join(inc_dir, fname), (t0 - 10, t0 - 10))
+
+                old_obj_path = os.path.join(inc_dir, old_obj)
+                arc_path = os.path.join(inc_dir, arc_name)
+                new_obj_path = os.path.join(inc_dir, new_obj)
+
+                with open(old_obj_path, "w") as f:
+                    f.write("OLD\n")
+                os.utime(old_obj_path, (t0, t0))
+
+                with open(arc_path, "w") as f:
+                    f.write("EXISTING\n")
+                os.utime(arc_path, (t0 + 10, t0 + 10))
+
+                with open(new_obj_path, "w") as f:
+                    f.write("NEW\n")
+                os.utime(new_obj_path, (t0 + 20, t0 + 20))
+
+                res_inc = subprocess.run(
+                    [make_bin, "-C", inc_dir, arc_name, f"AS={fake_as}", f"AR={fake_ar}", f"RANLIB={fake_ranlib}", *extra],
+                    capture_output=True, text=True,
+                )
+                assert res_inc.returncode == 0, f"incremental make ({label}) failed:\n{res_inc.stdout}\n{res_inc.stderr}"
+
+                members = open(arc_path).read().split()
+                assert members == [new_obj], f"expected only $? ({new_obj}) in {arc_name} ({label}), got {members}"
+                assert not os.path.exists(old_obj_path), f"expected {old_obj} to be removed ({label})"
+                assert not os.path.exists(new_obj_path), f"expected {new_obj} to be removed ({label})"
+
+                leftover = [f for f in os.listdir(inc_dir) if f.endswith((".o", ".wo", "-objs"))]
+                assert not leftover, f"unexpected leftover files in inc_dir ({label}): {leftover}"
 
             ver_out = subprocess.run([make_bin, "--version"], capture_output=True, text=True).stdout
             m = re.search(r"GNU Make (\d+)\.", ver_out)

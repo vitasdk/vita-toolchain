@@ -418,9 +418,9 @@ int gen_makefile(const char *dstdir, StubContext *stub_ctx){
 	fprintf(fp, "\t@$(if $(filter-out 1.%% 2.%% 3.%%,$(MAKE_VERSION)),$(file >$@-objs,$?),echo \"$?\" > $@-objs)\n");
 	fprintf(fp, "\t$(AR) cru $@ @$@-objs\n");
 	fprintf(fp, "\t$(RANLIB) $@\n");
-	fprintf(fp, "\t@$(if $(filter-out 1.%% 2.%% 3.%%,$(MAKE_VERSION)),$(file >$@-objs,$^),echo \"$^\" > $@-objs)\n");
-	fprintf(fp, "\txargs rm -f < $@-objs\n");
-	fprintf(fp, "\trm -f $@-objs\n\n");
+	fprintf(fp, "\t@$(if $(filter-out 1.%% 2.%% 3.%%,$(MAKE_VERSION)),$(file >$@-rm-objs,$^),echo \"$^\" > $@-rm-objs)\n");
+	fprintf(fp, "\txargs rm -f < $@-rm-objs\n");
+	fprintf(fp, "\trm -f $@-objs $@-rm-objs\n\n");
 	fprintf(fp, "%%.o: %%.S\n");
 	fprintf(fp, "\t$(AS) --defsym GEN_WEAK_EXPORTS=0 $< -o $@\n\n");
 	fprintf(fp, "%%.wo: %%.S\n");
