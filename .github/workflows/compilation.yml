@@ -10,10 +10,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         submodules: true
-
     - name: Get Information Variables
       id: core
       run: |
@@ -24,9 +23,27 @@ jobs:
         cd build
         mkdir vita-toolchain
         make install DESTDIR=../vita-toolchain
+    - name: Run tests
+      run: |
+        cd build
+        ctest --output-on-failure
     - name: Upload artifacts
       if: ${{ success() }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: vita-toolchain-${{ steps.core.outputs.sha8 }}
         path: ./vita-toolchain/usr/local/
+
+  pkgconfig-windows:
+    runs-on: windows-2025
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+    - name: Build and test the native pkg-config frontend
+      shell: pwsh
+      run: |
+        cmake -S test/pkgconfig-windows -B build-pkgconfig `
+          -DVITA_TOOLCHAIN_SOURCE="$PWD"
+        cmake --build build-pkgconfig --config Release
+        ctest --test-dir build-pkgconfig -C Release --output-on-failure

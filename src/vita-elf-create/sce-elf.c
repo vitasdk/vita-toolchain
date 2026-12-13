@@ -444,6 +444,7 @@ sce_module_info_t *sce_elf_module_info_create(vita_elf_t *ve, vita_export_t *exp
 	ASSERT(module_info != NULL);
 
 	module_info->type = 6;
+	module_info->attributes = exports->attributes;
 	module_info->version = (exports->ver_major << 8) | exports->ver_minor;
 	
 	strncpy(module_info->name, exports->name, sizeof(module_info->name) - 1);
@@ -504,10 +505,30 @@ sce_module_info_t *sce_elf_module_info_create(vita_elf_t *ve, vita_export_t *exp
 		set_module_import(ve, module_info->import_top + i, liblist.libs + i);
 	}
 
-	// fake param. Required for old fw.
-	if (ve->module_sdk_version < VITA_TOOLCHAIN_PROCESS_PARAM_NEW_FORMAT_VERSION) {
-		module_info->exidx_top = ve->segments[0].vaddr_top + 0;
-		module_info->exidx_end = ve->segments[0].vaddr_top + 1;
+	if (ve->exidx_sh_size > 0) {
+		module_info->exidx_top = (void *)vita_elf_vaddr_to_host(ve, ve->exidx_sh_addr);
+		module_info->exidx_end = (void *)((const char *)module_info->exidx_top + ve->exidx_sh_size);
+	} else {
+		module_info->exidx_top = NULL;
+		module_info->exidx_end = NULL;
+	}
+
+	if (ve->extab_sh_size > 0) {
+		module_info->extab_top = (void *)vita_elf_vaddr_to_host(ve, ve->extab_sh_addr);
+		module_info->extab_end = (void *)((const char *)module_info->extab_top + ve->extab_sh_size);
+	} else {
+		module_info->extab_top = NULL;
+		module_info->extab_end = NULL;
+	}
+
+	if (ve->tls_memsz > 0) {
+		module_info->tls_start = (void *)vita_elf_vaddr_to_host(ve, ve->tls_vaddr);
+		module_info->tls_filesz = ve->tls_filesz;
+		module_info->tls_memsz = ve->tls_memsz;
+	} else {
+		module_info->tls_start = NULL;
+		module_info->tls_filesz = 0;
+		module_info->tls_memsz = 0;
 	}
 
 	return module_info;
@@ -840,9 +861,18 @@ void *sce_elf_module_info_encode(
 	module_info_raw->import_top = htole32(OFFSET(sceLib_stubs));
 	module_info_raw->import_end = htole32(OFFSET(sceLib_stubs) + sizes->sceLib_stubs);
 	CONVERT32(module_info, module_nid);
-	CONVERT32(module_info, tls_start);
 	CONVERT32(module_info, tls_filesz);
 	CONVERT32(module_info, tls_memsz);
+	if (module_info->tls_memsz != 0) {
+		if (ve->tls_vaddr < ve->segments[segndx].vaddr)
+			FAILX("TLS template (vaddr=0x%x) lies before the start of segment %d (vaddr=0x%x); cannot encode tls_start",
+					ve->tls_vaddr, segndx, ve->segments[segndx].vaddr);
+
+		/* Relative to module_start's segment, not .tdata's own */
+		module_info_raw->tls_start = htole32(vita_elf_vaddr_to_segoffset(ve, ve->tls_vaddr, segndx));
+	} else {
+		module_info_raw->tls_start = 0;
+	}
 	if(module_info->module_start != NULL){
 		CONVERTOFFSET(module_info, module_start);
 	}else{
@@ -855,10 +885,23 @@ void *sce_elf_module_info_encode(
 	}else{
 		module_info_raw->module_stop = 0xFFFFFFFF;
 	}
-	CONVERTOFFSET(module_info, exidx_top);
-	CONVERTOFFSET(module_info, exidx_end);
-	CONVERTOFFSET(module_info, extab_top);
-	CONVERTOFFSET(module_info, extab_end);
+	if (module_info->exidx_top != NULL) {
+		int exidx_seg = vita_elf_host_to_segndx(ve, module_info->exidx_top);
+		module_info_raw->exidx_top = htole32(vita_elf_host_to_segoffset(ve, module_info->exidx_top, exidx_seg));
+		module_info_raw->exidx_end = htole32(vita_elf_host_to_segoffset(ve, module_info->exidx_end, exidx_seg));
+	} else {
+		module_info_raw->exidx_top = 0;
+		module_info_raw->exidx_end = 0;
+	}
+
+	if (module_info->extab_top != NULL) {
+		int extab_seg = vita_elf_host_to_segndx(ve, module_info->extab_top);
+		module_info_raw->extab_top = htole32(vita_elf_host_to_segoffset(ve, module_info->extab_top, extab_seg));
+		module_info_raw->extab_end = htole32(vita_elf_host_to_segoffset(ve, module_info->extab_end, extab_seg));
+	} else {
+		module_info_raw->extab_top = 0;
+		module_info_raw->extab_end = 0;
+	}
 
 	for (export = module_info->export_top; export < module_info->export_end; export++) {
 		int num_syms;
@@ -867,7 +910,7 @@ void *sce_elf_module_info_encode(
 		export_raw = (sce_module_exports_raw *)ADDR(sceLib_ent);
 		INCR(sceLib_ent, sizeof(sce_module_exports_raw));
 
-		export_raw->size = htole16(sizeof(sce_module_exports_raw));
+		export_raw->size = sizeof(sce_module_exports_raw);
 		CONVERT16(export, version);
 		CONVERT16(export, flags);
 		CONVERT16(export, num_syms_funcs);
@@ -904,7 +947,7 @@ void *sce_elf_module_info_encode(
 		import_raw = (sce_module_imports_raw *)ADDR(sceLib_stubs);
 		INCR(sceLib_stubs, sizeof(sce_module_imports_raw));
 
-		import_raw->size = htole16(sizeof(sce_module_imports_raw));
+		import_raw->size = sizeof(sce_module_imports_raw);
 		CONVERT16(import, version);
 		CONVERT16(import, flags);
 		CONVERT16(import, num_syms_funcs);
@@ -1211,6 +1254,48 @@ int sce_elf_discard_invalid_relocs(const vita_elf_t *ve, vita_elf_rela_table_t *
 	return 1;
 }
 
+
+static int sce_elf_symbol_to_segndx(const vita_elf_t *ve, const vita_elf_symbol_t *symbol)
+{
+	int segndx;
+	Elf_Scn *scn;
+	GElf_Shdr shdr;
+	uint64_t section_start, section_end;
+
+	segndx = vita_elf_vaddr_to_segndx(ve, symbol->value);
+	if (segndx != -1)
+		return segndx;
+
+	/* A symbol may legally denote one-past-the-end of its section. If that
+	 * section is the last one in a loadable segment, preserve the relocation
+	 * by associating the symbol with that segment. Keep normal address lookup
+	 * strict so relocation sites at p_vaddr + p_memsz remain invalid. */
+	if (symbol->shndx <= 0 || symbol->shndx >= SHN_LORESERVE)
+		return -1;
+
+	scn = elf_getscn(ve->elf, symbol->shndx);
+	if (scn == NULL || gelf_getshdr(scn, &shdr) == NULL)
+		return -1;
+	if (!(shdr.sh_flags & SHF_ALLOC))
+		return -1;
+
+	section_start = shdr.sh_addr;
+	section_end = section_start + shdr.sh_size;
+	if ((uint64_t)symbol->value != section_end)
+		return -1;
+
+	for (int i = 0; i < ve->num_segments; i++) {
+		uint64_t segment_start = ve->segments[i].vaddr;
+		uint64_t segment_end = segment_start + ve->segments[i].memsz;
+
+		if (section_start >= segment_start && section_start < segment_end &&
+				section_end == segment_end)
+			return i;
+	}
+
+	return -1;
+}
+
 int sce_elf_write_rela_sections(
 		Elf *dest, const vita_elf_t *ve, const vita_elf_rela_table_t *rtable)
 {
@@ -1253,7 +1338,10 @@ encode_relas:
 			} else {
 				symvaddr = vrela->addend;
 			}
-			symseg = vita_elf_vaddr_to_segndx(ve, vrela->symbol ? vrela->symbol->value : vrela->addend);
+			if (vrela->symbol)
+				symseg = sce_elf_symbol_to_segndx(ve, vrela->symbol);
+			else
+				symseg = vita_elf_vaddr_to_segndx(ve, vrela->addend);
 			if (symseg == -1)
 				continue;
 			symoff = vita_elf_vaddr_to_segoffset(ve, symvaddr, symseg);

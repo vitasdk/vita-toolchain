@@ -25,6 +25,7 @@ include(CMakeParseArguments)
 ##                    [CONFIG file | GEN_EXPORTS file]
 ##                    [UNCOMPRESSED]
 ##                    [UNSAFE]
+##                    [SECRETSAFE]
 ##                    [STRIPPED]
 ##                    [NOASLR]
 ##                    [REL_OPTIMIZE]
@@ -41,6 +42,9 @@ include(CMakeParseArguments)
 ##   Do NOT compress the result SELF (compression is default)
 ## @param[opt] UNSAFE
 ##   The homebrew uses private/system APIs and requires extended permissions
+## @param[opt] SECRETSAFE
+##   Generate a secret-safe eboot (vita-make-fself -ss) instead of a safe one.
+##   Do not use this if you don't know what it does. Takes priority over UNSAFE.
 ## @param[opt] STRIPPED
 ##   Strip the ELF while converting to Sony ELF format
 ## @param[opt] NOASLR
@@ -61,8 +65,10 @@ include(CMakeParseArguments)
 macro(vita_create_self target source)
   set(VITA_ELF_CREATE_FLAGS "${VITA_ELF_CREATE_FLAGS}" CACHE STRING "vita-elf-create flags")
   set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS}" CACHE STRING "vita-make-fself flags")
+  set(_vita_create_self_elf_create_flags "${VITA_ELF_CREATE_FLAGS}")
+  set(_vita_create_self_make_fself_flags "${VITA_MAKE_FSELF_FLAGS}")
 
-  set(options UNCOMPRESSED UNSAFE STRIPPED NOASLR REL_OPTIMIZE)
+  set(options UNCOMPRESSED UNSAFE SECRETSAFE STRIPPED NOASLR REL_OPTIMIZE)
   set(oneValueArgs CONFIG GEN_EXPORTS ATTRIBUTE MEMSIZE MODULE_ENTRY)
   cmake_parse_arguments(vita_create_self "${options}" "${oneValueArgs}" "" ${ARGN})
 
@@ -76,78 +82,83 @@ macro(vita_create_self target source)
 
   if(vita_create_self_CONFIG)
     get_filename_component(fconfig ${vita_create_self_CONFIG} ABSOLUTE)
-    set(VITA_ELF_CREATE_FLAGS "${VITA_ELF_CREATE_FLAGS} -e ${fconfig}")
+    set(_vita_create_self_elf_create_flags "${_vita_create_self_elf_create_flags} -e ${fconfig}")
   endif()
   if(vita_create_self_GEN_EXPORTS)
     get_filename_component(fconfig ${vita_create_self_GEN_EXPORTS} ABSOLUTE)
-    set(VITA_ELF_CREATE_FLAGS "${VITA_ELF_CREATE_FLAGS} -g ${fconfig}")
+    set(_vita_create_self_elf_create_flags "${_vita_create_self_elf_create_flags} -g ${fconfig}")
   endif()
   if(vita_create_self_MODULE_ENTRY)
-    set(VITA_ELF_CREATE_FLAGS "${VITA_ELF_CREATE_FLAGS} -m ${vita_create_self_MODULE_ENTRY}")
+    set(_vita_create_self_elf_create_flags "${_vita_create_self_elf_create_flags} -m ${vita_create_self_MODULE_ENTRY}")
   endif()
   if(vita_create_self_STRIPPED)
-    set(VITA_ELF_CREATE_FLAGS "${VITA_ELF_CREATE_FLAGS} -s")
+    set(_vita_create_self_elf_create_flags "${_vita_create_self_elf_create_flags} -s")
   endif()
   if(NOT vita_create_self_UNCOMPRESSED)
-    set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -c")
+    set(_vita_create_self_make_fself_flags "${_vita_create_self_make_fself_flags} -c")
   endif()
   if(vita_create_self_ATTRIBUTE)
-    set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -at ${vita_create_self_ATTRIBUTE}")
+    set(_vita_create_self_make_fself_flags "${_vita_create_self_make_fself_flags} -at ${vita_create_self_ATTRIBUTE}")
   endif()
   if(vita_create_self_MEMSIZE)
-    set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -m ${vita_create_self_MEMSIZE}")
+    set(_vita_create_self_make_fself_flags "${_vita_create_self_make_fself_flags} -m ${vita_create_self_MEMSIZE}")
   endif()
-  if(NOT vita_create_self_UNSAFE)
-    set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -s")
+  if(vita_create_self_SECRETSAFE)
+    set(_vita_create_self_make_fself_flags "${_vita_create_self_make_fself_flags} -ss")
+  elseif(NOT vita_create_self_UNSAFE)
+    set(_vita_create_self_make_fself_flags "${_vita_create_self_make_fself_flags} -s")
   endif()
 
   if(vita_create_self_NOASLR)
-    set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -na")
+    set(_vita_create_self_make_fself_flags "${_vita_create_self_make_fself_flags} -na")
   endif()
 
   ## check source for being a target, otherwise it is a file path
   if(TARGET ${source})
-    set(sourcepath ${CMAKE_CURRENT_BINARY_DIR}/${source})
+    set(sourcepath "$<TARGET_FILE:${source}>")
+    set(sourcefile ${source})
+    set(targetname "${source}-velf")
   else()
     set(sourcepath ${source})
+    get_filename_component(sourcefile ${sourcepath} NAME)
+    set(targetname "${sourcefile}-velf")
   endif()
-  get_filename_component(sourcefile ${sourcepath} NAME)
 
   ## VELF command
-  separate_arguments(VITA_ELF_CREATE_FLAGS)
+  separate_arguments(_elf_create_flags NATIVE_COMMAND "${_vita_create_self_elf_create_flags}")
 
   if(vita_create_self_REL_OPTIMIZE)
     if(${CMAKE_VERSION} VERSION_LESS "3.20.0")
-      add_custom_target(${sourcefile}-velf ALL
-        COMMAND ${VITA_ELF_CREATE} ${VITA_ELF_CREATE_FLAGS} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
-        COMMAND psp2rela -src=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf -dst=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+      add_custom_target(${targetname} ALL
+        COMMAND ${VITA_ELF_CREATE} ${_elf_create_flags} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+        COMMAND ${VITA_PSP2RELA} -src=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf -dst=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
         DEPENDS ${sourcepath}
         COMMENT "Converting to Sony ELF ${sourcefile}.velf" VERBATIM
       )
       # Little hack to ensure proper dependencies in the absence of BYPRODUCTS
       add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
         COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
-        DEPENDS ${sourcefile}-velf
+        DEPENDS ${targetname}
       )
       if (vita_create_self_GEN_EXPORTS)
         add_custom_command(OUTPUT ${fconfig}
           COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${fconfig}
-          DEPENDS ${sourcefile}-velf
+          DEPENDS ${targetname}
         )
       endif()
     else()
       if(vita_create_self_GEN_EXPORTS)
-        add_custom_target(${sourcefile}-velf ALL
-          COMMAND ${VITA_ELF_CREATE} ${VITA_ELF_CREATE_FLAGS} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
-          COMMAND psp2rela -src=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf -dst=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+        add_custom_target(${targetname} ALL
+          COMMAND ${VITA_ELF_CREATE} ${_elf_create_flags} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+          COMMAND ${VITA_PSP2RELA} -src=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf -dst=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
           DEPENDS ${sourcepath}
           BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf ${fconfig}
           COMMENT "Converting to Sony ELF ${sourcefile}.velf" VERBATIM
         )
       else()
-        add_custom_target(${sourcefile}-velf ALL
-          COMMAND ${VITA_ELF_CREATE} ${VITA_ELF_CREATE_FLAGS} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
-          COMMAND psp2rela -src=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf -dst=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+        add_custom_target(${targetname} ALL
+          COMMAND ${VITA_ELF_CREATE} ${_elf_create_flags} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+          COMMAND ${VITA_PSP2RELA} -src=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf -dst=${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
           DEPENDS ${sourcepath}
           BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
           COMMENT "Converting to Sony ELF ${sourcefile}.velf" VERBATIM
@@ -156,33 +167,33 @@ macro(vita_create_self target source)
     endif()
   else()
     if(${CMAKE_VERSION} VERSION_LESS "3.20.0")
-      add_custom_target(${sourcefile}-velf ALL
-        COMMAND ${VITA_ELF_CREATE} ${VITA_ELF_CREATE_FLAGS} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+      add_custom_target(${targetname} ALL
+        COMMAND ${VITA_ELF_CREATE} ${_elf_create_flags} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
         DEPENDS ${sourcepath}
         COMMENT "Converting to Sony ELF ${sourcefile}.velf" VERBATIM
       )
       # Little hack to ensure proper dependencies in the absence of BYPRODUCTS
       add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
         COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
-        DEPENDS ${sourcefile}-velf
+        DEPENDS ${targetname}
       )
       if (vita_create_self_GEN_EXPORTS)
         add_custom_command(OUTPUT ${fconfig}
           COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${fconfig}
-          DEPENDS ${sourcefile}-velf
+          DEPENDS ${targetname}
         )
       endif()
     else()
       if(vita_create_self_GEN_EXPORTS)
-        add_custom_target(${sourcefile}-velf ALL
-          COMMAND ${VITA_ELF_CREATE} ${VITA_ELF_CREATE_FLAGS} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+        add_custom_target(${targetname} ALL
+          COMMAND ${VITA_ELF_CREATE} ${_elf_create_flags} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
           DEPENDS ${sourcepath}
           BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf ${fconfig}
           COMMENT "Converting to Sony ELF ${sourcefile}.velf" VERBATIM
         )
       else()
-        add_custom_target(${sourcefile}-velf ALL
-          COMMAND ${VITA_ELF_CREATE} ${VITA_ELF_CREATE_FLAGS} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
+        add_custom_target(${targetname} ALL
+          COMMAND ${VITA_ELF_CREATE} ${_elf_create_flags} ${sourcepath} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
           DEPENDS ${sourcepath}
           BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
           COMMENT "Converting to Sony ELF ${sourcefile}.velf" VERBATIM
@@ -194,20 +205,22 @@ macro(vita_create_self target source)
   set(self_outfile ${CMAKE_CURRENT_BINARY_DIR}/${target}.out)
 
   ## SELF command
-  separate_arguments(VITA_MAKE_FSELF_FLAGS)
+  separate_arguments(_make_fself_flags NATIVE_COMMAND "${_vita_create_self_make_fself_flags}")
 
   if(vita_create_self_REL_OPTIMIZE)
     add_custom_command(OUTPUT ${self_outfile}
-      COMMAND ${VITA_MAKE_FSELF} ${VITA_MAKE_FSELF_FLAGS} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf ${self_outfile}
-      COMMAND psp2rela -src=${self_outfile} -dst=${self_outfile}
+      COMMAND ${VITA_MAKE_FSELF} ${_make_fself_flags} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf ${self_outfile}
+      COMMAND ${VITA_PSP2RELA} -src=${self_outfile} -dst=${self_outfile}
       DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
       COMMENT "Creating SELF ${target}"
+      VERBATIM
     )
   else()
     add_custom_command(OUTPUT ${self_outfile}
-      COMMAND ${VITA_MAKE_FSELF} ${VITA_MAKE_FSELF_FLAGS} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf ${self_outfile}
+      COMMAND ${VITA_MAKE_FSELF} ${_make_fself_flags} ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf ${self_outfile}
       DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${sourcefile}.velf
       COMMENT "Creating SELF ${target}"
+      VERBATIM
     )
   endif()
 
@@ -234,6 +247,11 @@ macro(vita_create_self target source)
       add_dependencies(${target}-self ${source})
     endif()
   endif()
+
+  unset(_vita_create_self_elf_create_flags)
+  unset(_vita_create_self_make_fself_flags)
+  unset(_elf_create_flags)
+  unset(_make_fself_flags)
 endmacro(vita_create_self)
 ##################################################
 
@@ -271,50 +289,110 @@ macro(vita_create_stubs target-dir source config)
 
   ## check source for being a target, otherwise it is a file path
   if(TARGET ${source})
-    set(sourcepath ${CMAKE_CURRENT_BINARY_DIR}/${source})
+    set(sourcepath "$<TARGET_FILE:${source}>")
+    set(sourcefile ${source})
   else()
     set(sourcepath ${source})
+    get_filename_component(sourcefile ${sourcepath} NAME)
   endif()
-  get_filename_component(sourcefile ${sourcepath} NAME)
 
   set(target_yml ${CMAKE_CURRENT_BINARY_DIR}/${target-dir}.yml)
 
   ## ELF EXPORT command
-  separate_arguments(VITA_ELF_EXPORT_FLAGS)
+  separate_arguments(_elf_export_flags NATIVE_COMMAND "${VITA_ELF_EXPORT_FLAGS}")
   get_filename_component(fconfig ${config} ABSOLUTE)
 
   if (vita_create_stubs_GEN_EXPORTS)
-    get_filename_component(target-lib ${sourcepath} NAME_WE)
+    if(TARGET ${source})
+      set(target-lib "${source}")
+    else()
+      get_filename_component(target-lib ${sourcepath} NAME_WE)
+    endif()
   else()
     file(READ ${fconfig} fconfig_content)
     string(REGEX REPLACE ":.+" "" target-lib ${fconfig_content})
   endif()
 
   add_custom_command(OUTPUT ${target_yml}
-    COMMAND ${VITA_ELF_EXPORT} ${kind} ${VITA_ELF_EXPORT_FLAGS} ${sourcepath} ${fconfig} ${target_yml}
+    COMMAND ${VITA_ELF_EXPORT} ${kind} ${_elf_export_flags} ${sourcepath} ${fconfig} ${target_yml}
     DEPENDS ${sourcepath}
     DEPENDS ${fconfig}
     COMMENT "Generating imports YAML for ${sourcefile}"
+    VERBATIM
   )
 
   ## ELF EXPORT target
-  separate_arguments(VITA_LIBS_GEN_FLAGS)
+  separate_arguments(_libs_gen_flags NATIVE_COMMAND "${VITA_LIBS_GEN_FLAGS}")
 
   set(stub_lib lib${target-lib}_stub.a)
   set(stub_weak_lib lib${target-lib}_stub_weak.a)
+  set(_vita_stubs_source_dir "${CMAKE_CURRENT_BINARY_DIR}/${target-dir}")
+  set(_vita_stubs_build_dir "${CMAKE_CURRENT_BINARY_DIR}/${target-dir}-build")
+  set(_vita_stubs_output "${CMAKE_CURRENT_BINARY_DIR}/${stub_lib}")
+  set(_vita_stubs_weak_output "${CMAKE_CURRENT_BINARY_DIR}/${stub_weak_lib}")
+  set(_vita_stubs_stamp "${CMAKE_CURRENT_BINARY_DIR}/${target-dir}.stamp")
+
+  set(_vita_stubs_configure_args
+    -S "${_vita_stubs_source_dir}"
+    -B "${_vita_stubs_build_dir}"
+    -G "${CMAKE_GENERATOR}"
+  )
+  if(CMAKE_GENERATOR_PLATFORM)
+    list(APPEND _vita_stubs_configure_args -A "${CMAKE_GENERATOR_PLATFORM}")
+  endif()
+  if(CMAKE_GENERATOR_TOOLSET)
+    list(APPEND _vita_stubs_configure_args -T "${CMAKE_GENERATOR_TOOLSET}")
+  endif()
+  if(CMAKE_MAKE_PROGRAM)
+    list(APPEND _vita_stubs_configure_args "-DCMAKE_MAKE_PROGRAM:FILEPATH=${CMAKE_MAKE_PROGRAM}")
+  endif()
+  if(CMAKE_TOOLCHAIN_FILE)
+    list(APPEND _vita_stubs_configure_args "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}")
+  endif()
+  if(CMAKE_BUILD_TYPE)
+    list(APPEND _vita_stubs_configure_args "-DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}")
+  endif()
+  list(APPEND _vita_stubs_configure_args
+    "-DVITA_STUBS_OUTPUT_DIRECTORY:PATH=${_vita_stubs_source_dir}"
+  )
+
+  if(CMAKE_GENERATOR MATCHES "(Unix|MSYS|MinGW) Makefiles$")
+    set(_vita_stubs_build_cmd "$(MAKE)" -C "${_vita_stubs_build_dir}")
+  else()
+    set(_vita_stubs_build_cmd ${CMAKE_COMMAND} --build "${_vita_stubs_build_dir}")
+    if(CMAKE_CONFIGURATION_TYPES)
+      list(APPEND _vita_stubs_build_cmd --config "$<CONFIG>")
+    endif()
+  endif()
+
+  add_custom_command(
+    OUTPUT "${_vita_stubs_stamp}"
+    COMMAND ${VITA_LIBS_GEN} -c ${_libs_gen_flags} "${target_yml}" "${_vita_stubs_source_dir}"
+    COMMAND ${CMAKE_COMMAND} ${_vita_stubs_configure_args}
+    COMMAND ${_vita_stubs_build_cmd}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_vita_stubs_source_dir}/${stub_lib}"
+      "${_vita_stubs_output}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${_vita_stubs_source_dir}/${stub_weak_lib}"
+      "${_vita_stubs_weak_output}"
+    COMMAND ${CMAKE_COMMAND} -E touch "${_vita_stubs_stamp}"
+    DEPENDS "${target_yml}"
+    COMMENT "Building stubs ${target-dir}"
+    COMMAND_EXPAND_LISTS
+    VERBATIM
+  )
 
   add_custom_target(${target-dir}
     ALL
-    COMMAND ${VITA_LIBS_GEN} ${VITA_LIBS_GEN_FLAGS} ${target_yml} ${CMAKE_CURRENT_BINARY_DIR}/${target-dir}
-    COMMAND make -C ${CMAKE_CURRENT_BINARY_DIR}/${target-dir}
-    COMMAND ${CMAKE_COMMAND} -E copy
-      "${CMAKE_CURRENT_BINARY_DIR}/${target-dir}/${stub_lib}"
-      "${CMAKE_CURRENT_BINARY_DIR}/${stub_lib}"
-    COMMAND ${CMAKE_COMMAND} -E copy
-      "${CMAKE_CURRENT_BINARY_DIR}/${target-dir}/${stub_weak_lib}"
-      "${CMAKE_CURRENT_BINARY_DIR}/${stub_weak_lib}"
-    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${target-dir}.yml
-    COMMENT "Building stubs ${target-dir}"
+    DEPENDS "${_vita_stubs_stamp}"
+  )
+
+  set_property(DIRECTORY APPEND PROPERTY ADDITIONAL_CLEAN_FILES
+    "${_vita_stubs_source_dir}"
+    "${_vita_stubs_build_dir}"
+    "${_vita_stubs_output}"
+    "${_vita_stubs_weak_output}"
   )
 
   add_custom_target(${stub_lib}
@@ -330,6 +408,16 @@ macro(vita_create_stubs target-dir source config)
   if(TARGET ${source})
     add_dependencies(${target-dir} ${source})
   endif()
+
+  unset(_elf_export_flags)
+  unset(_libs_gen_flags)
+  unset(_vita_stubs_source_dir)
+  unset(_vita_stubs_build_dir)
+  unset(_vita_stubs_output)
+  unset(_vita_stubs_weak_output)
+  unset(_vita_stubs_stamp)
+  unset(_vita_stubs_configure_args)
+  unset(_vita_stubs_build_cmd)
 endmacro(vita_create_stubs)
 ##################################################
 
@@ -361,6 +449,9 @@ endmacro(vita_create_stubs)
 macro(vita_create_vpk target titleid eboot)
   set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS}" CACHE STRING "vita-mksfoex flags")
   set(VITA_PACK_VPK_FLAGS "${VITA_PACK_VPK_FLAGS}" CACHE STRING "vita-pack-vpk flags")
+  set(_vita_create_vpk_mksfoex_flags "${VITA_MKSFOEX_FLAGS}")
+  set(_vita_create_vpk_pack_vpk_flags "${VITA_PACK_VPK_FLAGS}")
+  set(_vita_create_vpk_resources)
 
   set(oneValueArgs VERSION NAME)
   set(multiValueArgs FILE)
@@ -374,9 +465,9 @@ macro(vita_create_vpk target titleid eboot)
     list(GET vita_create_vpk_FILE 0 fname)
     list(GET vita_create_vpk_FILE 1 fdest)
     get_filename_component(fpath ${fname} ABSOLUTE)
-    list(APPEND resources "${fpath}")
+    list(APPEND _vita_create_vpk_resources "${fpath}")
     list(REMOVE_AT vita_create_vpk_FILE 0 1)
-    set(VITA_PACK_VPK_FLAGS "${VITA_PACK_VPK_FLAGS} -a ${fpath}=${fdest}")
+    set(_vita_create_vpk_pack_vpk_flags "${_vita_create_vpk_pack_vpk_flags} -a ${fpath}=${fdest}")
     list(LENGTH vita_create_vpk_FILE left)
   endwhile()
 
@@ -385,9 +476,9 @@ macro(vita_create_vpk target titleid eboot)
     if(NOT IS_VALID_VERSION)
         message(FATAL_ERROR "Invalid version '${vita_create_vpk_VERSION}' change to format ##.##")
     endif()
-    set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -s APP_VER=${vita_create_vpk_VERSION}")
+    set(_vita_create_vpk_mksfoex_flags "${_vita_create_vpk_mksfoex_flags} -s APP_VER=${vita_create_vpk_VERSION}")
   endif()
-  set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -s TITLE_ID=${titleid}")
+  set(_vita_create_vpk_mksfoex_flags "${_vita_create_vpk_mksfoex_flags} -s TITLE_ID=${titleid}")
   if(NOT vita_create_vpk_NAME)
     set(vita_create_vpk_NAME "${PROJECT_NAME}")
   endif()
@@ -403,9 +494,9 @@ macro(vita_create_vpk target titleid eboot)
   get_filename_component(sourcefile ${sourcepath} NAME)
 
   ## PARAM.SFO command
-  separate_arguments(VITA_MKSFOEX_FLAGS)
+  separate_arguments(_mkfoex_flags NATIVE_COMMAND "${_vita_create_vpk_mksfoex_flags}")
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${target}_param.sfo
-    COMMAND ${VITA_MKSFOEX} ${VITA_MKSFOEX_FLAGS} ${vita_create_vpk_NAME} ${CMAKE_CURRENT_BINARY_DIR}/${target}_param.sfo
+    COMMAND ${VITA_MKSFOEX} ${_mkfoex_flags} ${vita_create_vpk_NAME} ${CMAKE_CURRENT_BINARY_DIR}/${target}_param.sfo
     DEPENDS ${sourcepath}
     COMMENT "Generating param.sfo for ${target}"
     VERBATIM
@@ -414,12 +505,12 @@ macro(vita_create_vpk target titleid eboot)
   set(vpk_outfile ${CMAKE_CURRENT_BINARY_DIR}/${target}.out)
 
   ## VPK command
-  separate_arguments(VITA_PACK_VPK_FLAGS)
+  separate_arguments(_pack_vpk_flags NATIVE_COMMAND "${_vita_create_vpk_pack_vpk_flags}")
   add_custom_command(OUTPUT ${vpk_outfile}
-    COMMAND ${VITA_PACK_VPK} ${VITA_PACK_VPK_FLAGS} -s ${CMAKE_CURRENT_BINARY_DIR}/${target}_param.sfo -b ${sourcepath} ${vpk_outfile}
+    COMMAND ${VITA_PACK_VPK} ${_pack_vpk_flags} -s ${CMAKE_CURRENT_BINARY_DIR}/${target}_param.sfo -b ${sourcepath} ${vpk_outfile}
     DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${target}_param.sfo
     DEPENDS ${sourcepath}
-    DEPENDS ${resources}
+    DEPENDS ${_vita_create_vpk_resources}
     COMMENT "Building vpk ${target}"
   )
 
@@ -446,5 +537,11 @@ macro(vita_create_vpk target titleid eboot)
       add_dependencies(${target}-vpk ${eboot})
     endif()
   endif()
+
+  unset(_vita_create_vpk_mksfoex_flags)
+  unset(_vita_create_vpk_pack_vpk_flags)
+  unset(_mkfoex_flags)
+  unset(_pack_vpk_flags)
+  unset(_vita_create_vpk_resources)
 endmacro(vita_create_vpk)
 ##################################################
