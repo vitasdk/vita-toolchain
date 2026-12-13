@@ -651,6 +651,8 @@ int main(int argc, char *argv[])
 
 	encoded_modinfo = sce_elf_module_info_encode(
 			module_info, ve, &section_sizes, &rtable, params);
+	if (!encoded_modinfo)
+		goto failure;
 
 	TRACEF(VERBOSE, "Relocations from encoded modinfo:\n");
 	print_rtable(&rtable);
