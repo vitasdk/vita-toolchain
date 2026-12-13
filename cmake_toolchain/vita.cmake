@@ -408,6 +408,16 @@ macro(vita_create_stubs target-dir source config)
   if(TARGET ${source})
     add_dependencies(${target-dir} ${source})
   endif()
+
+  unset(_elf_export_flags)
+  unset(_libs_gen_flags)
+  unset(_vita_stubs_source_dir)
+  unset(_vita_stubs_build_dir)
+  unset(_vita_stubs_output)
+  unset(_vita_stubs_weak_output)
+  unset(_vita_stubs_stamp)
+  unset(_vita_stubs_configure_args)
+  unset(_vita_stubs_build_cmd)
 endmacro(vita_create_stubs)
 ##################################################
 

@@ -216,10 +216,12 @@ int generate_cmake_user(FILE *fp, const char *postfix, vita_imports_module_t *mo
 		// Kernel libraries are emitted as their own strong archives.
 		if (library->is_kernel)
 			continue;
+		if (!library->n_functions && !library->n_variables)
+			continue;
 
 		if (!found_libs)
 		{
-			fprintf(fp, "set(%s%s_ASM\n", module->name, postfix);
+			fprintf(fp, "set(%s%s_USER_ASM\n", module->name, postfix);
 			found_libs = 1;
 		}
 
@@ -248,7 +250,7 @@ int generate_cmake_anchor(FILE *fp, const char *postfix, vita_imports_module_t *
 	fclose(anchor);
 
 	fprintf(fp,
-		"set(%s%s_ASM\n"
+		"set(%s%s_USER_ASM\n"
 		"\t\"%s\"\n"
 		")\n\n",
 		module->name, postfix, filename);
@@ -261,7 +263,7 @@ int generate_cmake_kernel(FILE *fp, const char *modname, const char *postfix, vi
 	if (!library->n_functions && !library->n_variables)
 		return 0;
 
-	fprintf(fp, "set(%s%s_ASM\n", library->name, postfix);
+	fprintf(fp, "set(%s%s_KERNEL_ASM\n", library->name, postfix);
 	write_cmake_sources(fp, modname, postfix, library);
 	fputs(")\n\n", fp);
 
@@ -274,6 +276,7 @@ int generate_cmake(vita_imports_t **imports, int imports_count)
 
 	// TODO: something dynamic
 	libs_t user_libs = {0};
+	libs_t weak_only_libs = {0};
 	libs_t kernel_libs = {0};
 
 	if ((fp = fopen("CMakeLists.txt", "w")) == NULL) {
@@ -281,7 +284,7 @@ int generate_cmake(vita_imports_t **imports, int imports_count)
 	}
 
 	fputs(
-		"cmake_minimum_required(VERSION 3.10)\n\n"
+		"cmake_minimum_required(VERSION 3.16)\n\n"
 		"if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)\n"
 		"\tif(DEFINED ENV{VITASDK})\n"
 		"\t\tset(CMAKE_TOOLCHAIN_FILE \"$ENV{VITASDK}/share/vita.toolchain.cmake\" CACHE PATH \"toolchain file\")\n"
@@ -303,15 +306,14 @@ int generate_cmake(vita_imports_t **imports, int imports_count)
 		for (i = 0; i < imp->n_modules; i++)
 		{
 			vita_imports_module_t *module = imp->modules[i];
+			int has_same_name_kernel = 0;
 
 			// generate user libs first
 			if (!generate_cmake_user(fp, imp->postfix, module) &&
-				!generate_cmake_anchor(fp, imp->postfix, module))
+				!generate_cmake_anchor(fp, imp->postfix, module)) {
+				fclose(fp);
 				return 0;
-
-			user_libs.names[user_libs.num].name = module->name;
-			user_libs.names[user_libs.num].postfix = imp->postfix;
-			user_libs.num++;
+			}
 
 			for (j = 0; j < imp->modules[i]->n_libs; j++)
 			{
@@ -325,7 +327,22 @@ int generate_cmake(vita_imports_t **imports, int imports_count)
 					kernel_libs.names[kernel_libs.num].name = library->name;
 					kernel_libs.names[kernel_libs.num].postfix = imp->postfix;
 					kernel_libs.num++;
+					if (strcmp(library->name, module->name) == 0)
+						has_same_name_kernel = 1;
 				}
+			}
+
+			if (has_same_name_kernel)
+			{
+				weak_only_libs.names[weak_only_libs.num].name = module->name;
+				weak_only_libs.names[weak_only_libs.num].postfix = imp->postfix;
+				weak_only_libs.num++;
+			}
+			else
+			{
+				user_libs.names[user_libs.num].name = module->name;
+				user_libs.names[user_libs.num].postfix = imp->postfix;
+				user_libs.num++;
 			}
 		}
 	}
@@ -337,6 +354,18 @@ int generate_cmake(vita_imports_t **imports, int imports_count)
 		for (i = 0; i < user_libs.num; ++i)
 		{
 			fprintf(fp, "\t\"%s%s\"\n", user_libs.names[i].name, user_libs.names[i].postfix);
+		}
+
+		fputs(")\n\n", fp);
+	}
+
+	if (weak_only_libs.num > 0)
+	{
+		fputs("set(WEAK_ONLY_LIBRARIES\n", fp);
+
+		for (i = 0; i < weak_only_libs.num; ++i)
+		{
+			fprintf(fp, "\t\"%s%s\"\n", weak_only_libs.names[i].name, weak_only_libs.names[i].postfix);
 		}
 
 		fputs(")\n\n", fp);
@@ -358,9 +387,18 @@ int generate_cmake(vita_imports_t **imports, int imports_count)
 	{
 		fputs(
 			"foreach(library ${USER_LIBRARIES})\n"
-			"\tadd_library(${library}_stub STATIC ${${library}_ASM})\n"
+			"\tadd_library(${library}_stub STATIC ${${library}_USER_ASM})\n"
 			"\ttarget_compile_definitions(${library}_stub PRIVATE -DGEN_WEAK_EXPORTS=0)\n"
-			"\tadd_library(${library}_stub_weak STATIC ${${library}_ASM})\n"
+			"\tadd_library(${library}_stub_weak STATIC ${${library}_USER_ASM})\n"
+			"\ttarget_compile_definitions(${library}_stub_weak PRIVATE -DGEN_WEAK_EXPORTS=1)\n"
+			"endforeach(library)\n\n", fp);
+	}
+
+	if (weak_only_libs.num > 0)
+	{
+		fputs(
+			"foreach(library ${WEAK_ONLY_LIBRARIES})\n"
+			"\tadd_library(${library}_stub_weak STATIC ${${library}_USER_ASM})\n"
 			"\ttarget_compile_definitions(${library}_stub_weak PRIVATE -DGEN_WEAK_EXPORTS=1)\n"
 			"endforeach(library)\n\n", fp);
 	}
@@ -369,7 +407,7 @@ int generate_cmake(vita_imports_t **imports, int imports_count)
 	{
 		fputs(
 			"foreach(library ${KERNEL_LIBRARIES})\n"
-			"\tadd_library(${library}_stub STATIC ${${library}_ASM})\n"
+			"\tadd_library(${library}_stub STATIC ${${library}_KERNEL_ASM})\n"
 			"\ttarget_compile_definitions(${library}_stub PRIVATE -DGEN_WEAK_EXPORTS=0)\n"
 			"\tinstall(TARGETS ${library}_stub DESTINATION $ENV{VITASDK}/arm-vita-eabi/lib/)\n"
 			"endforeach(library)\n\n", fp);

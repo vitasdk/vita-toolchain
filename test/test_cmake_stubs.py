@@ -41,8 +41,23 @@ import pathlib
 import sys
 
 kind, source, config, output = sys.argv[1:5]
-revision = "2" if "revision: 2" in pathlib.Path(config).read_text() else "1"
-if kind == "kernel":
+config_text = pathlib.Path(config).read_text()
+revision = "2" if "revision: 2" in config_text else "1"
+if "mode: same_name_kernel" in config_text:
+    libraries = f"""
+      SampleModule:
+        kernel: true
+        nid: 0x20000003
+        functions:
+          sameNameKernelFunction{revision}: 0x30000003
+"""
+elif "mode: empty_user" in config_text:
+    libraries = """
+      EmptyUserLibrary:
+        kernel: false
+        nid: 0x20000004
+"""
+elif kind == "kernel":
     libraries = f"""
       KernelLibrary:
         kernel: true
@@ -117,7 +132,9 @@ set(CMAKE_STATIC_LIBRARY_SUFFIX ".a")
         )
 
         config_source = source / "SampleModule.yml"
-        config_source.write_text("SampleModule:\n  revision: 1\n", encoding="utf-8")
+        config_source.write_text(
+            f"SampleModule:\n  mode: {mode}\n  revision: 1\n", encoding="utf-8"
+        )
         (source / "SampleModule.elf").write_bytes(b"ELF")
         (source / "CMakeLists.txt").write_text(
             f"""
@@ -141,7 +158,7 @@ if(MODE STREQUAL "genexports")
     VERBATIM
   )
   set(stub_flags GEN_EXPORTS)
-elseif(MODE STREQUAL "kernel")
+elseif(MODE STREQUAL "kernel" OR MODE STREQUAL "same_name_kernel")
   set(config_file "${{CMAKE_CURRENT_SOURCE_DIR}}/SampleModule.yml")
   set(stub_flags KERNEL)
 else()
@@ -201,6 +218,13 @@ vita_create_stubs(stubs "${{module_file}}" "${{config_file}}" ${{stub_flags}})
                 kernel_archive = build / "stubs" / "libKernelLibrary_stub.a"
                 self.assertTrue(kernel_archive.is_file(), kernel_archive)
                 tracked_archives.append(kernel_archive)
+            elif mode == "same_name_kernel":
+                self.assertIn(b"sameNameKernelFunction1", strong.read_bytes())
+                self.assertIn(b"SampleModule_empty.S", weak.read_bytes())
+                self.assertNotIn(b"sameNameKernelFunction", weak.read_bytes())
+            elif mode == "empty_user":
+                self.assertIn(b"SampleModule_empty.S", strong.read_bytes())
+                self.assertIn(b"SampleModule_empty.S", weak.read_bytes())
 
             before = tuple(path.stat().st_mtime_ns for path in tracked_archives)
             time.sleep(1.1)
@@ -217,7 +241,9 @@ vita_create_stubs(stubs "${{module_file}}" "${{config_file}}" ${{stub_flags}})
                 "a no-op parent rebuild rebuilt the nested stub archives",
             )
 
-            config_source.write_text("SampleModule:\n  revision: 2\n", encoding="utf-8")
+            config_source.write_text(
+                f"SampleModule:\n  mode: {mode}\n  revision: 2\n", encoding="utf-8"
+            )
             time.sleep(1.1)
             changed = subprocess.run(
                 ["cmake", "--build", str(build), "--target", "stubs"],
@@ -230,6 +256,8 @@ vita_create_stubs(stubs "${{module_file}}" "${{config_file}}" ${{stub_flags}})
                 before,
                 tuple(path.stat().st_mtime_ns for path in tracked_archives),
             )
+            if mode == "same_name_kernel":
+                self.assertIn(b"sameNameKernelFunction2", strong.read_bytes())
 
             cleaned = subprocess.run(
                 ["cmake", "--build", str(build), "--target", "clean"],
@@ -265,6 +293,12 @@ vita_create_stubs(stubs "${{module_file}}" "${{config_file}}" ${{stub_flags}})
 
     def test_ninja_build_time_gen_exports_yaml(self):
         self.run_case("Ninja", "genexports")
+
+    def test_ninja_same_name_kernel_yaml(self):
+        self.run_case("Ninja", "same_name_kernel")
+
+    def test_unix_makefiles_empty_user_yaml(self):
+        self.run_case("Unix Makefiles", "empty_user")
 
 
 if __name__ == "__main__":
