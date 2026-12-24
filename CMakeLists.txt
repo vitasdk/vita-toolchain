@@ -8,6 +8,7 @@ list(APPEND CMAKE_PREFIX_PATH "${TOOLCHAIN_DEPS_DIR}")
 add_subdirectory(src)
 add_subdirectory(psp2rela)
 add_subdirectory(cmake_toolchain)
+add_subdirectory(meson_cross)
 add_subdirectory(pkgconfig)
 
 enable_testing()
